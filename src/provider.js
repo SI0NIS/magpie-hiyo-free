@@ -2,6 +2,7 @@ import {
   amount,
   API,
   browserRefresh,
+  CODEX_CLIENT_IDENTITY,
   createAPI,
   dateRange,
   HiyoError,
@@ -18,12 +19,27 @@ import { availableKeyIDs, createPool } from "./pool.js";
 const ID = "hiyo-free";
 const SDK = "@ai-sdk/openai";
 const AUTO_KEY_LIMIT = 6;
+const IMPORT_LIMIT = 100;
 const ACTIONS = [
+  { id: "login-page", label: "打开 Hiyo 登录页与控制台" },
   { id: "week", label: "近 7 天用量" },
   { id: "key-usage", label: "已选 Key 与各自今日用量" },
-  { id: "usage-page", label: "打开账单明细与日期筛选" },
+  { id: "usage-page", label: "打开 Hiyo 用量明细" },
   { id: "keys-page", label: "在 Hiyo 管理 API Keys" },
 ];
+const USAGE_ACTIONS = ACTIONS.filter(({ id }) =>
+  ["week", "key-usage", "usage-page", "keys-page"].includes(id),
+);
+const RECOVERY_ACTIONS = ACTIONS.filter(({ id }) => id === "login-page");
+const PAGE_ACTIONS = ACTIONS.filter(({ id }) =>
+  ["login-page", "usage-page", "keys-page"].includes(id),
+);
+const SESSION_HELP =
+  "无需 API Key。先在浏览器打开 https://free.hiyo.top/login 完成登录；已登录时，从开发者工具 → Application → Local Storage → https://free.hiyo.top 复制 refresh_token。插件只使用该字段，不读取浏览器的其他数据。";
+const SESSION_HELP_EN =
+  "No API key needed. Sign in at https://free.hiyo.top/login first. If already signed in, open DevTools → Application → Local Storage → https://free.hiyo.top and copy refresh_token. Only that field is used; no other browser data is read.";
+const REFRESH_PLACEHOLDER =
+  "粘贴 refresh_token 值，或仅包含 refresh_token 的 JSON";
 
 function signInFailed(error) {
   return {
@@ -145,6 +161,32 @@ export function createProvider({ fetch, attempts, now = Date.now }) {
     }
   }
 
+  async function importSessions(texts, { signal } = {}) {
+    const files = (Array.isArray(texts) ? texts : []).filter(
+      (text) => typeof text === "string" && text.trim(),
+    );
+    if (!files.length)
+      return { type: "failed", error: "导入文件中未找到 Hiyo 会话" };
+    if (files.length > IMPORT_LIMIT)
+      return {
+        type: "failed",
+        error: `一次最多导入 ${IMPORT_LIMIT} 个文件；本次未刷新任何凭据`,
+      };
+    const tokens = [];
+    const seen = new Set();
+    for (const text of files) {
+      const token = browserRefresh(text);
+      if (!token || seen.has(token)) continue;
+      seen.add(token);
+      tokens.push(token);
+    }
+    if (!tokens.length)
+      return { type: "failed", error: "导入文件中未找到有效的 Hiyo 会话" };
+    return Promise.all(
+      tokens.map((token) => consoleLogin({ browserRefresh: token }, { signal })),
+    );
+  }
+
   async function modelFetch(getAuth, input, init = {}) {
     let request;
     try {
@@ -177,6 +219,7 @@ export function createProvider({ fetch, attempts, now = Date.now }) {
       upstream = await fetch(`${API}/responses`, {
         method: "POST",
         headers: {
+          ...CODEX_CLIENT_IDENTITY,
           "Content-Type": "application/json",
           Accept: "text/event-stream, application/json",
           Authorization: `Bearer ${row.key}`,
@@ -248,7 +291,7 @@ export function createProvider({ fetch, attempts, now = Date.now }) {
             aside: true,
           },
         ],
-        actions: ACTIONS.slice(2),
+        actions: PAGE_ACTIONS,
       };
     }
     const [start, end] = dateRange(now(), 1);
@@ -262,6 +305,7 @@ export function createProvider({ fetch, attempts, now = Date.now }) {
         user: auth.accountId,
         error: profile.reason.message,
         signIn: "expired",
+        actions: RECOVERY_ACTIONS,
       };
     }
     const balance =
@@ -313,12 +357,14 @@ export function createProvider({ fetch, attempts, now = Date.now }) {
           aside: true,
         },
       ],
-      actions: ACTIONS,
+      actions: USAGE_ACTIONS,
     };
   }
 
   async function action(getAuth, _provider, { id, signal } = {}) {
-    if (id === "usage-page") return { url: `${ORIGIN}/usage` };
+    if (id === "login-page") return { url: `${ORIGIN}/login` };
+    if (id === "usage-page" || id === "console-page")
+      return { url: `${ORIGIN}/usage` };
     if (id === "keys-page") return { url: `${ORIGIN}/keys` };
     const auth = await getAuth();
     if (auth?.type !== "oauth") throw new HiyoError("此查询需要 Hiyo 网页会话");
@@ -403,16 +449,25 @@ export function createProvider({ fetch, attempts, now = Date.now }) {
       methods: [
         {
           type: "api",
-          label: "Hiyo session with automatic Key discovery (Docker / Web)",
-          labels: { zh: "Hiyo 登录（自动发现可用 Key）" },
+          label: "Import a signed-in Hiyo browser session (automatic Key discovery)",
+          labels: { zh: "从已登录的 Hiyo 网页导入（自动获取可用 Key）" },
+          placeholder: REFRESH_PLACEHOLDER,
           prompts: [
             {
               type: "password",
               key: "browserRefresh",
-              message:
-                "Paste the Refresh Token from your dedicated Hiyo browser session (hidden); account and active Key IDs are discovered automatically",
+              message: SESSION_HELP_EN,
               messages: {
-                zh: "粘贴 Hiyo 网页会话的 Refresh Token（隐藏输入）；账户、有效期和可用 Key 将自动获取",
+                zh: SESSION_HELP,
+              },
+              placeholder: REFRESH_PLACEHOLDER,
+              validate(value) {
+                const token = browserRefresh(value);
+                if (!token)
+                  return "未找到有效的 refresh_token；请复制该字段的值，或只含该字段的 JSON";
+                if (/^sk-/i.test(token))
+                  return "这看起来是 Hiyo API Key；请改用下方的“仅使用 Hiyo API Key”方式";
+                return null;
               },
             },
           ],
@@ -422,17 +477,22 @@ export function createProvider({ fetch, attempts, now = Date.now }) {
           type: "api",
           label: "Hiyo API Key only",
           labels: { zh: "仅使用 Hiyo API Key" },
+          placeholder: "粘贴 Hiyo API Key",
           prompts: [
             {
               type: "password",
               key: "apiKey",
               message: "Paste a Hiyo API Key (hidden)",
               messages: { zh: "粘贴 Hiyo API Key（隐藏输入）" },
+              placeholder: "sk-…",
             },
           ],
           authorize: keyLogin,
         },
       ],
+      import: importSessions,
+      importFrom: "a Hiyo session export that contains refresh_token",
+      importFroms: { zh: "包含 refresh_token 的 Hiyo 会话导出文件" },
       refreshLead: 90_000,
       async refresh(auth) {
         return api.refresh(auth.refresh);

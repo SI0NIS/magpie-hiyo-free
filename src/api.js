@@ -2,6 +2,17 @@ export const ORIGIN = "https://free.hiyo.top";
 export const API = `${ORIGIN}/v1`;
 export const TZ = "Asia/Shanghai";
 
+// Hiyo can fingerprint supported coding clients before serving an API key.
+// These are the public compatibility markers the Codex CLI sends. Keep the
+// User-Agent, originator and version as one set so models and Responses use
+// the same client identity.
+export const CODEX_CLIENT_IDENTITY = Object.freeze({
+  "User-Agent": "codex_cli_rs/0.174.0 (Linux; x86_64) magpie-hiyo-free/0.1.3",
+  originator: "codex_cli_rs",
+  version: "0.174.0",
+  session_id: globalThis.crypto.randomUUID(),
+});
+
 const MANAGEMENT = "/api/v1";
 const META_TIMEOUT = 6000;
 const JSON_LIMIT = 2 * 1024 * 1024;
@@ -43,7 +54,8 @@ export function secret(value) {
 export function browserRefresh(value) {
   const raw = typeof value === "string" ? value.trim().slice(0, 16_384) : "";
   if (!raw) return "";
-  if (raw.startsWith("{") || raw.startsWith("[")) {
+  const structured = raw.startsWith("{") || raw.startsWith("[");
+  if (structured) {
     try {
       const queue = [[JSON.parse(raw), 0]];
       while (queue.length) {
@@ -57,18 +69,35 @@ export function browserRefresh(value) {
             const token = secret(child);
             if (token) return token;
           }
-          if (child && typeof child === "object")
+          if (child && typeof child === "object") {
             queue.push([child, depth + 1]);
+          } else if (
+            typeof child === "string" &&
+            depth < 4 &&
+            /^[\[{]/u.test(child.trim())
+          ) {
+            try {
+              queue.push([JSON.parse(child), depth + 1]);
+            } catch {
+              /* keep the outer object and try its other values */
+            }
+          }
         }
       }
     } catch {
-      /* fall through to the plain/value forms */
+      return "";
     }
+    // A JSON input must contain the named field. Never reinterpret arbitrary
+    // JSON text with the looser plain-text parser.
+    return "";
   }
   const named = raw.match(
-    /(?:^|[&\n\r])\s*refresh_token\s*[=:]\s*["']?([^"'&\s]+)/i,
+    /(?:^|[\s,{;&])\s*["']?refresh_token["']?\s*[:=]\s*["']?([^"'&,;}\s]+)/i,
   );
-  return secret(named?.[1] ?? raw);
+  if (named?.[1]) return secret(named[1]);
+  // A label-like fragment with no valid separator is not a bare token.
+  if (/refresh_token/i.test(raw)) return "";
+  return secret(raw);
 }
 
 export function numericID(value) {
@@ -150,7 +179,7 @@ export function createAPI(fetchImpl, now) {
     if (url.origin !== ORIGIN) throw new HiyoError("无效的 Hiyo 接口地址");
     for (const [key, val] of Object.entries(params ?? {}))
       url.searchParams.set(key, val);
-    const headers = { Accept: "application/json" };
+    const headers = { ...CODEX_CLIENT_IDENTITY, Accept: "application/json" };
     if (token) headers.Authorization = `Bearer ${token}`;
     if (body !== undefined) headers["Content-Type"] = "application/json";
     const timeout = AbortSignal.timeout(META_TIMEOUT);
@@ -207,14 +236,20 @@ export function createAPI(fetchImpl, now) {
 
   return {
     async refresh(token, signal) {
-      if (!secret(token))
+      const refreshToken = secret(token);
+      if (!refreshToken)
         throw new HiyoError("缺少有效的 Hiyo Refresh Token，请重新登录", {
           expired: true,
         });
+      if (/^sk-/i.test(refreshToken))
+        throw new HiyoError(
+          "这看起来是 Hiyo API Key，不能作为网页会话 Refresh Token",
+          { expired: true },
+        );
       const data = await json(`${MANAGEMENT}/auth/refresh`, {
         label: "Hiyo 会话刷新",
         method: "POST",
-        body: { refresh_token: token },
+        body: { refresh_token: refreshToken },
         signal,
         consoleToken: true,
       });

@@ -78,12 +78,14 @@ try {
     pre.methods.map((method) => method.keyAsked),
     [true, true],
   );
+  assert.equal(pre.importable, true);
   const { prompt } = await rpc("prompt", {
     provider,
     method: 0,
     inputs: {},
   });
   assert.equal(prompt.type, "password");
+  assert.match(prompt.placeholder, /refresh_token/);
 
   const login = await rpc("apiKey", {
     provider,
@@ -114,8 +116,16 @@ try {
   const usage = await rpc("usage", { provider, account });
   assert.equal(usage.balance, "$4.875");
   assert.equal(usage.actions.length, 4);
+  assert.ok(usage.actions.some(({ id }) => id === "usage-page"));
+  assert.ok(usage.actions.some(({ id }) => id === "keys-page"));
   const action = await rpc("action", { provider, account, id: "key-usage" });
   assert.match(action.message, /#12.*#27/);
+  const keysPage = await rpc("action", {
+    provider,
+    account,
+    id: "keys-page",
+  });
+  assert.equal(keysPage.url, "https://free.hiyo.top/keys");
 
   const streamed = await rpc("fetch", {
     provider,

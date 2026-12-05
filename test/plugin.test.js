@@ -4,7 +4,13 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { HiyoFreePlugin } from "../index.js";
-import { ORIGIN, dateRange, statsLine } from "../src/api.js";
+import {
+  browserRefresh,
+  CODEX_CLIENT_IDENTITY,
+  ORIGIN,
+  dateRange,
+  statsLine,
+} from "../src/api.js";
 import { createAttemptStore } from "../src/checkin.js";
 import { availableKeyIDs, selectedIDs } from "../src/pool.js";
 import { createProvider } from "../src/provider.js";
@@ -88,6 +94,28 @@ test("production entry exports a Hiyo provider with two masked login methods, no
   assert.deepEqual(
     plugin.auth.methods[0].prompts.map((prompt) => prompt.key),
     ["browserRefresh"],
+  );
+  assert.match(
+    plugin.auth.methods[0].prompts[0].messages.zh,
+    /free\.hiyo\.top\/login/u,
+  );
+  assert.match(
+    plugin.auth.methods[0].prompts[0].placeholder,
+    /refresh_token/u,
+  );
+  assert.equal(
+    plugin.auth.methods[0].prompts[0].validate("valid-refresh-token-123"),
+    null,
+  );
+  assert.match(
+    plugin.auth.methods[0].prompts[0].validate(
+      JSON.stringify({ access_token: "must-not-be-used" }),
+    ),
+    /refresh_token/u,
+  );
+  assert.match(
+    plugin.auth.methods[0].prompts[0].validate("sk-should-use-api-key-method"),
+    /API Key/u,
   );
 });
 
@@ -178,6 +206,91 @@ test("paste formats derive refresh_token locally; revoked refresh is reported wi
   assert.ok(!result.error.includes(TOKENS.seed));
 });
 
+test("JSON parsing fails closed and plain text requires an explicit field separator", async () => {
+  for (const value of [
+    '{"note":"refresh_token: mock_refresh_browser_seed"}',
+    "refresh_token_expiry=mock_refresh_browser_seed",
+    "refresh_token mock_refresh_browser_seed",
+    '{"refresh_token":',
+  ]) {
+    assert.equal(browserRefresh(value), "");
+  }
+  assert.equal(
+    browserRefresh('dump\n"refresh_token": "mock_refresh_browser_seed"'),
+    TOKENS.seed,
+  );
+  const { plugin, state } = setup();
+  const result = await plugin.auth.methods[0].authorize({
+    browserRefresh: '{"note":"refresh_token: mock_refresh_browser_seed"}',
+  });
+  assert.equal(result.type, "failed");
+  assert.equal(state.requests.length, 0);
+});
+
+test("API-Key-shaped refresh tokens are rejected before any network request", async () => {
+  const apiKey = "sk-this-must-never-become-a-refresh-token";
+  const { plugin, state } = setup();
+  const direct = await plugin.auth.methods[0].authorize({
+    browserRefresh: apiKey,
+  });
+  assert.equal(direct.type, "failed");
+  assert.match(direct.error, /API Key/);
+  const imported = await plugin.auth.import([
+    JSON.stringify({ refresh_token: apiKey }),
+  ]);
+  assert.equal(imported[0].type, "failed");
+  assert.equal(state.requests.length, 0);
+});
+
+test("session import accepts nested storage and named text, but ignores access-only JSON", async () => {
+  const { plugin, state } = setup();
+  const nested = JSON.stringify({
+    "hiyo-auth": JSON.stringify({
+      session: {
+        access_token: "must-not-be-used",
+        refresh_token: TOKENS.seed,
+      },
+    }),
+  });
+  const text = `storage dump\n"refresh_token": "${TOKENS.seed}"\naccess_token: ignored`;
+  for (const browserRefresh of [nested, text]) {
+    const result = await plugin.auth.methods[0].authorize({ browserRefresh });
+    assert.equal(result.type, "success");
+    assert.equal(state.requests.at(-3).path, "/api/v1/auth/refresh");
+    assert.deepEqual(JSON.parse(state.requests.at(-3).body), {
+      refresh_token: TOKENS.seed,
+    });
+  }
+  const rejected = await plugin.auth.methods[0].authorize({
+    browserRefresh: JSON.stringify({ access_token: TOKENS.access }),
+  });
+  assert.equal(rejected.type, "failed");
+  assert.equal(rejected.error.includes(TOKENS.access), false);
+});
+
+test("file import runs each refresh token through account and Key discovery", async () => {
+  const { plugin, state } = setup();
+  const imported = await plugin.auth.import([
+    JSON.stringify({ refresh_token: TOKENS.seed }),
+    JSON.stringify({ refresh_token: TOKENS.seed }),
+  ]);
+  assert.equal(imported.length, 1);
+  assert.equal(imported[0].type, "success");
+  assert.equal(imported[0].accountId, "Hiyo-5");
+  assert.equal(imported[0].availableKeyCount, 2);
+  assert.equal(
+    state.requests.filter(({ path }) => path === "/api/v1/auth/refresh").length,
+    1,
+  );
+  const tooMany = await plugin.auth.import(
+    Array.from({ length: 101 }, (_, i) =>
+      JSON.stringify({ refresh_token: `unused_refresh_token_${i}` }),
+    ),
+  );
+  assert.equal(tooMany.type, "failed");
+  assert.match(tooMany.error, /100/);
+});
+
 test("API key only authenticates against /v1/models and cannot sign in or query wallet", async () => {
   const { plugin, state } = setup();
   assert.deepEqual(
@@ -232,6 +345,17 @@ test("usage partial failure does not invent a number or hide the good balance", 
   );
 });
 
+test("expired account card retains the browser login action", async () => {
+  const { plugin, state } = setup();
+  state.intercept = ({ path }) =>
+    path === "/api/v1/user/profile"
+      ? Response.json({ code: "UNAUTHORIZED" }, { status: 401 })
+      : undefined;
+  const result = await plugin.auth.usage(getAuth);
+  assert.equal(result.signIn, "expired");
+  assert.ok(result.actions.some(({ id }) => id === "login-page"));
+});
+
 test("Magpie actions provide 7-day totals, per-key stats and official console links", async () => {
   const { plugin, state } = setup();
   const run = (id) => plugin.auth.action(getAuth, null, { id });
@@ -246,6 +370,22 @@ test("Magpie actions provide 7-day totals, per-key stats and official console li
   );
   assert.deepEqual(await run("usage-page"), { url: `${ORIGIN}/usage` });
   assert.deepEqual(await run("keys-page"), { url: `${ORIGIN}/keys` });
+});
+
+test("Hiyo model and Responses requests use the Codex client identity", async () => {
+  const { plugin, state } = setup();
+  await plugin.provider.models({}, { auth: getAuth() });
+  assert.equal((await send(plugin)).status, 200);
+  const called = state.requests.filter(
+    ({ path }) => path === "/v1/models" || path === "/v1/responses",
+  );
+  assert.ok(called.length >= 2);
+  for (const { headers } of called) {
+    assert.equal(headers.get("user-agent"), CODEX_CLIENT_IDENTITY["User-Agent"]);
+    assert.equal(headers.get("originator"), "codex_cli_rs");
+    assert.equal(headers.get("version"), "0.174.0");
+    assert.match(headers.get("session_id"), /^[0-9a-f-]{36}$/u);
+  }
 });
 
 test("model discovery uses each Key, excludes inactive Keys and reserves management bearer for management", async () => {

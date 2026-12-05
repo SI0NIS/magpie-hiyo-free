@@ -1,7 +1,7 @@
 {
   "name": "magpie-hiyo-free",
-  "version": "0.1.1",
-  "description": "Hiyo Free provider for Magpie: Docker login, live balance, usage, daily check-in and automatic multi-key discovery",
+  "version": "0.1.3",
+  "description": "Hiyo Free provider for Magpie: Codex client identity, browser-session import, live balance, usage, daily check-in and automatic multi-key discovery",
   "private": true,
   "type": "module",
   "main": "./index.js",
@@ -31,8 +31,8 @@
     "name": "Hiyo Free",
     "icon": "https://free.hiyo.top/logo.png",
     "summary": {
-      "en": "Hiyo Free Responses provider with Docker refresh-token login, live balance, usage, daily check-in and automatic Key discovery.",
-      "zh": "Hiyo Free 供应商：Docker Refresh Token 登录、实时余额、用量、自动签到和自动发现可用 Key。"
+      "en": "Hiyo Free Responses provider with Codex client identity, browser-session import, live balance, usage, daily check-in and automatic Key discovery.",
+      "zh": "Hiyo Free 供应商：Codex 客户端标识、浏览器会话导入、实时余额、用量、自动签到和自动发现可用 Key。"
     }
   }
 }
