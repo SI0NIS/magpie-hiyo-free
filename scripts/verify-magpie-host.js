@@ -81,21 +81,23 @@ try {
   const { prompt } = await rpc("prompt", {
     provider,
     method: 0,
-    inputs: { keyIDs: "12,27" },
+    inputs: {},
   });
   assert.equal(prompt.type, "password");
 
   const login = await rpc("apiKey", {
     provider,
     method: 0,
-    inputs: { keyIDs: "12,27", browserRefresh: TOKENS.seed },
+    inputs: { browserRefresh: TOKENS.seed },
     account: "new",
   });
   assert.equal(login.ok, true, login.error);
   const { account } = login;
   const persisted = await readFile(authPath, "utf8");
   assert.equal(JSON.parse(persisted)[account].type, "oauth");
+  assert.equal(JSON.parse(persisted)[account].keyMode, "auto");
   assert.equal(JSON.parse(persisted)[account].keyIDs, "12,27");
+  assert.equal(JSON.parse(persisted)[account].availableKeyCount, 2);
   assert.ok(
     !persisted.includes(TOKENS.seed) &&
       !persisted.includes(TOKENS.primary) &&

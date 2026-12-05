@@ -1,11 +1,18 @@
 {
   "name": "magpie-hiyo-free",
-  "version": "0.1.0",
-  "description": "Hiyo Free provider for Magpie: console session, balance, usage, daily check-in, and API key pools",
+  "version": "0.1.1",
+  "description": "Hiyo Free provider for Magpie: Docker login, live balance, usage, daily check-in and automatic multi-key discovery",
   "private": true,
   "type": "module",
   "main": "./index.js",
   "exports": "./index.js",
+  "keywords": [
+    "magpie-plugin",
+    "magpie",
+    "hiyo",
+    "openai",
+    "provider"
+  ],
   "homepage": "https://github.com/SI0NIS/magpie-hiyo-free#readme",
   "repository": {
     "type": "git",
@@ -22,9 +29,10 @@
   },
   "magpie": {
     "name": "Hiyo Free",
+    "icon": "https://free.hiyo.top/logo.png",
     "summary": {
-      "en": "Hiyo Free Responses provider with live balance, usage, daily check-in and selected API keys.",
-      "zh": "Hiyo Free 供应商：余额、用量、每日签到和多 Key 管理。"
+      "en": "Hiyo Free Responses provider with Docker refresh-token login, live balance, usage, daily check-in and automatic Key discovery.",
+      "zh": "Hiyo Free 供应商：Docker Refresh Token 登录、实时余额、用量、自动签到和自动发现可用 Key。"
     }
   }
 }

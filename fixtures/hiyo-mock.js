@@ -22,6 +22,15 @@ export function createMock({ reset = RESET } = {}) {
     challenge: false,
     claims: 0,
     refreshes: 0,
+    keys: [
+      { id: 12, status: "active", created_at: "2026-12-04T08:00:00Z" },
+      { id: 27, status: "active", created_at: "2026-12-03T08:00:00Z" },
+      {
+        id: 99,
+        status: "inactive",
+        created_at: "2026-12-02T08:00:00Z",
+      },
+    ],
   };
   const fetch = async (input, opt = {}) => {
     const url = new URL(input instanceof Request ? input.url : input);
@@ -70,6 +79,14 @@ export function createMock({ reset = RESET } = {}) {
       return refused();
     if (path === "/api/v1/user/profile")
       return wrapped({ id: 5, balance: state.balance ?? 4.875 });
+    if (path === "/api/v1/keys" && method === "GET")
+      return wrapped({
+        items: state.keys,
+        total: state.keys.length,
+        pages: 1,
+        page: 1,
+        page_size: 100,
+      });
     if (path === "/api/v1/keys/12")
       return wrapped({
         id: 12,

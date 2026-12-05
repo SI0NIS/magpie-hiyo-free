@@ -5,6 +5,8 @@ export const TZ = "Asia/Shanghai";
 const MANAGEMENT = "/api/v1";
 const META_TIMEOUT = 6000;
 const JSON_LIMIT = 2 * 1024 * 1024;
+const KEY_PAGE_SIZE = 100;
+const KEY_PAGE_LIMIT = 20;
 
 export class HiyoError extends Error {
   constructor(message, { status = 0, expired = false, captcha = false } = {}) {
@@ -33,6 +35,40 @@ export const money = (v) =>
 export function secret(value) {
   const s = typeof value === "string" ? value.trim() : "";
   return /^[\x21-\x7e]{12,8192}$/.test(s) ? s : "";
+}
+
+// Accept either the bare refresh_token value copied from browser storage or
+// a small JSON/text export that names that field. Other login fields are
+// deliberately ignored; the exchange derives the account and Key inventory.
+export function browserRefresh(value) {
+  const raw = typeof value === "string" ? value.trim().slice(0, 16_384) : "";
+  if (!raw) return "";
+  if (raw.startsWith("{") || raw.startsWith("[")) {
+    try {
+      const queue = [[JSON.parse(raw), 0]];
+      while (queue.length) {
+        const [node, depth] = queue.shift();
+        if (!node || typeof node !== "object" || depth > 4) continue;
+        for (const [key, child] of Object.entries(node)) {
+          if (
+            /^(?:refresh_token|refreshToken)$/i.test(key) &&
+            typeof child === "string"
+          ) {
+            const token = secret(child);
+            if (token) return token;
+          }
+          if (child && typeof child === "object")
+            queue.push([child, depth + 1]);
+        }
+      }
+    } catch {
+      /* fall through to the plain/value forms */
+    }
+  }
+  const named = raw.match(
+    /(?:^|[&\n\r])\s*refresh_token\s*[=:]\s*["']?([^"'&\s]+)/i,
+  );
+  return secret(named?.[1] ?? raw);
 }
 
 export function numericID(value) {
@@ -196,6 +232,42 @@ export function createAPI(fetchImpl, now) {
       read("/user/profile", "Hiyo 账户查询", access, signal),
     key: (access, id, signal) =>
       read(`/keys/${id}`, `Hiyo Key #${id} 查询`, access, signal),
+    async keys(access, signal) {
+      const items = [];
+      const seen = new Set();
+      let page = 1;
+      let pages = 1;
+      let total;
+      for (; page <= Math.min(pages, KEY_PAGE_LIMIT); page++) {
+        const data = await read("/keys", "Hiyo Key 列表查询", access, signal, {
+          page,
+          page_size: KEY_PAGE_SIZE,
+          sort_by: "created_at",
+          sort_order: "desc",
+        });
+        const rows = Array.isArray(data?.items) ? data.items : [];
+        const foundTotal = amount(data?.total);
+        const foundPages = amount(data?.pages);
+        if (foundTotal !== undefined) total = foundTotal;
+        if (foundPages !== undefined && foundPages >= 1)
+          pages = Math.floor(foundPages);
+        for (const row of rows) {
+          const id = numericID(row?.id);
+          if (!id || seen.has(id)) continue;
+          seen.add(id);
+          items.push(row);
+        }
+        if (!rows.length) break;
+        if (pages === 1 && total !== undefined)
+          pages = Math.max(1, Math.ceil(total / KEY_PAGE_SIZE));
+        if (pages === 1 && rows.length < KEY_PAGE_SIZE) break;
+      }
+      return {
+        items,
+        total: total ?? items.length,
+        truncated: (total ?? items.length) > items.length,
+      };
+    },
     stats: (access, start, end, signal, id) =>
       read("/usage/stats", "Hiyo 用量查询", access, signal, {
         start_date: start,

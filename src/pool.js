@@ -20,6 +20,19 @@ export function selectedIDs(value) {
     : [];
 }
 
+export function availableKeyIDs(rows, now = Date.now()) {
+  if (!Array.isArray(rows)) return [];
+  return rows
+    .filter((row) => row?.status === "active")
+    .filter((row) => {
+      if (!row.expires_at) return true;
+      const expires = Date.parse(row.expires_at);
+      return Number.isFinite(expires) && expires > now;
+    })
+    .map((row) => numericID(row.id))
+    .filter(Boolean);
+}
+
 function waitFor(promise, signal) {
   if (!signal) return promise;
   return new Promise((resolve, reject) => {
@@ -66,15 +79,37 @@ export function createPool(api, now) {
   }
 
   async function resolve(auth, cacheId) {
-    const rows =
-      auth.type === "api"
-        ? [await keyCatalog("local", auth.key)]
-        : await Promise.all(
-            selectedIDs(auth.keyIDs).map((id) =>
-              consoleCatalog(auth.access, id),
-            ),
-          );
-    return { rows, cacheId };
+    if (auth.type === "api") {
+      return {
+        rows: [await keyCatalog("local", auth.key)],
+        cacheId,
+        availableCount: 1,
+        selectedCount: 1,
+        auto: false,
+      };
+    }
+    let ids;
+    let availableCount;
+    const auto = auth.keyMode === "auto";
+    if (auto) {
+      const inventory = await api.keys(auth.access);
+      ids = availableKeyIDs(inventory.items, now());
+      availableCount = ids.length;
+      ids = ids.slice(0, POOL_LIMIT);
+    } else {
+      ids = selectedIDs(auth.keyIDs);
+      availableCount = ids.length;
+    }
+    const rows = await Promise.all(
+      ids.map((id) => consoleCatalog(auth.access, id)),
+    );
+    return {
+      rows,
+      cacheId,
+      availableCount,
+      selectedCount: ids.length,
+      auto,
+    };
   }
 
   function get(auth, { signal } = {}) {
@@ -83,7 +118,7 @@ export function createPool(api, now) {
     let token;
     if (auth?.type === "api" && secret(auth.key)) token = "api:" + auth.key;
     if (auth?.type === "oauth" && secret(auth.access))
-      token = `oauth:${auth.access}\n${auth.keyIDs}`;
+      token = `oauth:${auth.access}\n${auth.keyMode ?? "manual"}\n${auth.keyIDs}`;
     if (!token) return Promise.resolve({ rows: [] });
     const cacheId = fingerprint(token);
     let entry = cache.get(cacheId);

@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { HiyoFreePlugin } from "../index.js";
 import { ORIGIN, dateRange, statsLine } from "../src/api.js";
 import { createAttemptStore } from "../src/checkin.js";
-import { selectedIDs } from "../src/pool.js";
+import { availableKeyIDs, selectedIDs } from "../src/pool.js";
 import { createProvider } from "../src/provider.js";
 import {
   createMock,
@@ -21,6 +21,7 @@ const account = {
   accountId: "Hiyo-5",
   access: TOKENS.access,
   refresh: TOKENS.refresh,
+  keyMode: "auto",
   keyIDs: "12,27",
 };
 const getAuth = () => account;
@@ -84,6 +85,10 @@ test("production entry exports a Hiyo provider with two masked login methods, no
     plugin.auth.methods.map((method) => method.prompts.at(-1).type),
     ["password", "password"],
   );
+  assert.deepEqual(
+    plugin.auth.methods[0].prompts.map((prompt) => prompt.key),
+    ["browserRefresh"],
+  );
 });
 
 test("select only explicit unique numeric IDs, in order", () => {
@@ -102,10 +107,26 @@ test("select only explicit unique numeric IDs, in order", () => {
   }
 });
 
-test("console session transfer exchanges only a refresh token then records stable account and ordered IDs", async () => {
+test("active Key discovery excludes disabled, exhausted, expired and malformed rows", () => {
+  assert.deepEqual(
+    availableKeyIDs(
+      [
+        { id: 12, status: "active" },
+        { id: 27, status: "active", expires_at: "2026-12-06T00:00:00+08:00" },
+        { id: 31, status: "active", expires_at: "2026-12-04T00:00:00+08:00" },
+        { id: 42, status: "quota_exhausted" },
+        { id: 58, status: "inactive" },
+        { id: "bad", status: "active" },
+      ],
+      NOW,
+    ),
+    ["12", "27"],
+  );
+});
+
+test("console login needs only refresh_token and discovers account, expiry and active Key IDs", async () => {
   const { plugin, state } = setup();
   const result = await plugin.auth.methods[0].authorize({
-    keyIDs: "27，12",
     browserRefresh: TOKENS.seed,
   });
   assert.deepEqual(result, {
@@ -114,38 +135,43 @@ test("console session transfer exchanges only a refresh token then records stabl
     access: TOKENS.access,
     refresh: TOKENS.refresh,
     expires: NOW + 3600_000,
-    keyIDs: "27,12",
+    keyMode: "auto",
+    keyIDs: "12,27",
+    availableKeyCount: 2,
+    selectedKeyCount: 2,
   });
   assert.deepEqual(
     state.requests.map((r) => [r.path, r.method, r.bearer]),
     [
       ["/api/v1/auth/refresh", "POST", undefined],
       ["/api/v1/user/profile", "GET", TOKENS.access],
+      ["/api/v1/keys", "GET", TOKENS.access],
     ],
   );
   assert.equal(JSON.stringify(result).includes(TOKENS.seed), false);
   assert.equal((await plugin.auth.refresh(result)).refresh, TOKENS.refresh);
 });
 
-test("bad IDs never exchange credentials; revoked refresh is reported without echoing raw errors", async () => {
+test("paste formats derive refresh_token locally; revoked refresh is reported without echoing raw errors", async () => {
   const { plugin, state } = setup();
+  const exported = JSON.stringify({
+    access_token: "must-not-be-used",
+    refresh_token: TOKENS.seed,
+  });
   assert.equal(
-    (
-      await plugin.auth.methods[0].authorize({
-        keyIDs: "all",
-        browserRefresh: TOKENS.seed,
-      })
-    ).type,
-    "failed",
+    (await plugin.auth.methods[0].authorize({ browserRefresh: exported })).type,
+    "success",
   );
-  assert.equal(state.requests.length, 0);
+  assert.equal(state.requests[0].path, "/api/v1/auth/refresh");
+  assert.deepEqual(JSON.parse(state.requests[0].body), {
+    refresh_token: TOKENS.seed,
+  });
   state.intercept = () =>
     Response.json(
       { code: "REFRESH_TOKEN_EXPIRED", message: `expired ${TOKENS.seed}` },
       { status: 400 },
     );
   const result = await plugin.auth.methods[0].authorize({
-    keyIDs: "12",
     browserRefresh: TOKENS.seed,
   });
   assert.match(result.error, /失效/);
@@ -175,6 +201,8 @@ test("account balance fetched each time; today stats follow UTC+8 and preserve z
   assert.equal(second.balance, "$0.00");
   assert.equal(second.windows[0].aside, true);
   assert.match(first.windows[1].display, /7 次.*1,042 tokens.*\$0.045/);
+  assert.match(first.windows[2].display, /2 把可用.*2 把已确认可路由/);
+  assert.equal(first.windows[3].display, "#12 → #27");
   assert.deepEqual(
     [...state.requests[1].params],
     [
@@ -247,6 +275,35 @@ test("model discovery uses each Key, excludes inactive Keys and reserves managem
   );
 });
 
+test("automatic Key inventory follows site changes after the short cache without another login", async () => {
+  const { plugin, state, advance } = setup();
+  const first = await plugin.provider.models({}, { auth: getAuth() });
+  assert.deepEqual(Object.keys(first), [
+    "demo-backup",
+    "demo-primary",
+    "demo-shared",
+  ]);
+  advance(46_000);
+  state.keys = state.keys.filter((key) => key.id === 27);
+  const second = await plugin.provider.models({}, { auth: getAuth() });
+  assert.deepEqual(Object.keys(second), ["demo-backup", "demo-shared"]);
+  assert.equal((await send(plugin, { model: "demo-shared" })).status, 200);
+  assert.equal(generated(state).at(-1).bearer, TOKENS.backup);
+});
+
+test("account with no active Key still keeps balance and check-in access", async () => {
+  const { plugin, state } = setup();
+  state.keys = [{ id: 99, status: "inactive" }];
+  const result = await plugin.auth.methods[0].authorize({
+    browserRefresh: TOKENS.seed,
+  });
+  assert.equal(result.type, "success");
+  assert.equal(result.keyMode, "auto");
+  assert.equal(result.availableKeyCount, 0);
+  assert.equal(result.keyIDs, "");
+  assert.match((await plugin.auth.usage(getAuth)).windows[2].display, /0 把可用/);
+});
+
 test("selected priority and model compatibility control the Key per request; Responses SSE is unbuffered", async () => {
   const { plugin, state } = setup();
   const streamed = await send(plugin, {
@@ -305,7 +362,7 @@ test("masked key and refreshed disable state are excluded without borrowing a di
     [TOKENS.primary, TOKENS.backup],
   );
   const disconnected = await send(plugin, {
-    auth: () => ({ ...account, keyIDs: "12" }),
+    auth: () => ({ ...account, keyMode: "manual", keyIDs: "12" }),
   });
   assert.match(await disconnected.text(), /完整 Key/);
 });

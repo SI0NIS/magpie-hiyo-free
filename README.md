@@ -1,15 +1,23 @@
 # Hiyo Free · Magpie 供应商插件
 
-版本 `0.1.0` · 供应商 ID `hiyo-free` · 站点 [free.hiyo.top](https://free.hiyo.top/)
+版本 `0.1.1` · 供应商 ID `hiyo-free` · 站点 [free.hiyo.top](https://free.hiyo.top/)
 
-这是解压即用的本地插件，无 npm 运行依赖。使用 Magpie 原生的插件登录、用量卡片和签到调度。已用 Magpie `v0.1.5380` 的 Bun 插件宿主进行离线集成验证；建议用该版本或更新版本，其他版本未验证。它不改动现有供应商、Codex 默认模型或路由组，也未发布到插件市场。
+这是解压即用、无 npm 运行依赖的 Magpie 供应商插件，使用 Magpie 原生的插件登录、用量卡片和签到调度。GitHub 仓库带有 `magpie-plugin` 标记，会出现在 Magpie 的 **Plugins → Discover → Unofficial**；也可以直接安装 `github:SI0NIS/magpie-hiyo-free`。已用 Magpie `v0.1.5380` 的 Bun 插件宿主进行离线集成验证；建议用该版本或更新版本。
 
 | 登录方式                 | 能力                                                                                                     |
 | ------------------------ | -------------------------------------------------------------------------------------------------------- |
-| 网页会话（Docker / Web） | 续期、账户余额、今日及近 7 日用量、逐 Key 今日用量、自动签到、从 1–6 个已有 Key 发现模型并转发 Responses |
+| 网页会话（Docker / Web） | 只需 Refresh Token；自动获取账户、有效期、可用 Key 数、Key ID、余额、今日及近 7 日用量、逐 Key 用量、自动签到、模型发现和 Responses 转发 |
 | 仅 API Key               | 模型发现和转发；可多次添加为独立的 Magpie 账号。无账户余额、账户用量和签到权限                           |
 
-## 1. 在 Docker 安装
+## 1. 安装
+
+在 Magpie 的 **Plugins → Discover → Unofficial** 搜索 `Hiyo Free` 并点击安装。等价命令行：
+
+```sh
+magpie plugin add github:SI0NIS/magpie-hiyo-free
+```
+
+Docker 部署可解压 ZIP 后安装到容器：
 
 把 ZIP 上传到 Docker 宿主机并解压。先检查容器名和 `/config` 的持久卷；示例假设容器名是 `magpie`，如有不同请替换。请在解压后的 `magpie-hiyo-free` 目录旁运行命令：
 
@@ -26,15 +34,15 @@ docker exec magpie magpie plugin
 ## 2. 在 Docker 登录 Hiyo
 
 1. 在自己的浏览器开独立隐私窗口，到 [Hiyo 登录页](https://free.hiyo.top/login) 正常用 GitHub 或 Linux.do 登录。须在网页自行同意适用条款、完成可能出现的人机验证和其他授权步骤。
-2. 打开 [Hiyo API Keys](https://free.hiyo.top/keys)。准备至少一个绑定了可用分组的有效 Key，记下表格里的**数字 ID**（不是 `sk-…`）。如果表格隐藏 ID，在列设置里显示它。只填想给这个容器使用的 Key；多个按优先顺序输入，例如 `12,27`。
-3. 在该隐私窗口打开开发者工具 → 应用（Application）→ 本地存储（Local Storage）→ `https://free.hiyo.top`，复制 `refresh_token` 的**值**。关闭该隐私会话的窗口，**不要在网页点“退出登录”**，否则站点可能撤销待导入的会话。
-4. 运行下方命令，在隐藏输入框粘贴 Token。也可从受信任的 Magpie Web 界面打开“添加供应商 → 来自插件 → Hiyo Free → 导入 Hiyo 网页会话”，输入同样两项。不要在公网明文 HTTP 页面上传凭据。
+2. 在该隐私窗口打开开发者工具 → 应用（Application）→ 本地存储（Local Storage）→ `https://free.hiyo.top`，复制 `refresh_token` 的**值**。关闭该隐私会话的窗口，**不要在网页点“退出登录”**，否则站点可能撤销待导入的会话。
+3. 运行下方命令，在隐藏输入框粘贴 Token。也可从受信任的 Magpie Web 界面打开“添加供应商 → 来自插件 → Hiyo Free → Hiyo 登录（自动发现可用 Key）”。
+4. 插件会交换并保存续期会话，随后自动读取账户 ID、会话有效期和 `/keys` 中启用且未过期的 Key 数量及数字 ID。无需另填 `sk-…`，也不会把控制台派生的 Key 单独写入文件。
 
 ```sh
 docker exec -it magpie magpie plugin login hiyo-free 1
 ```
 
-不需要把 Token 写进命令、Compose 或环境变量，也不要发送给别人、贴进聊天或保留在剪贴板历史里。插件会向 Hiyo 换取新会话，之后由 Magpie 跟踪并续期。不要在两个容器或浏览器里共用同一个 Refresh Token。会话失效时重新登录并导入；同一个 Hiyo 用户会更新原来的 Magpie 会话，而不是另开一个相同账户。
+不需要把 Token 写进命令、Compose 或环境变量，也不要发送给别人、贴进聊天或保留在剪贴板历史里。登录框也兼容只含 `refresh_token` 的小型 JSON/文本导出，但只使用该字段。插件会向 Hiyo 换取新会话，之后由 Magpie 跟踪并续期。不要在两个容器或浏览器里共用同一个 Refresh Token。会话失效时重新登录并导入；同一个 Hiyo 用户会更新原来的 Magpie 会话，而不是另开一个相同账户。
 
 只需要推理，或不希望给容器控制台权限时，用独立 API Key 模式；重复一次命令可加另一把不同的 Key：
 
@@ -45,7 +53,7 @@ docker exec -it magpie magpie plugin login hiyo-free 2
 ## 3. 查看余额、管理 Keys 和启用签到
 
 - **余额与用量**：Magpie 的“用量”页找到 Hiyo Free 卡片。刷新卡片时请求 Hiyo 余额和北京时间当天用量；Magpie 自身可能保留读数，例如 CLI 刷新限频约 30 秒。卡片按钮可查近 7 天或各已选 Key 的今日请求数和实扣金额。逐笔明细、任意日期范围和其它站点筛选请从卡片打开 [Hiyo 用量页](https://free.hiyo.top/usage)。
-- **多 Key**：网页会话模式只取指定 Key 的模型，优先选配置顺序里第一把有效且支持该模型的 Key；站点状态短暂缓存（正常最多约 45 秒，Magpie 界面的模型目录可能另有缓存）。增加、移除或调整 Key ID 顺序时重新导入对应会话。API Key 模式下可在 Magpie 的账户列表分别添加、命名、开关和调整路由；避免同时把同一把 Key 放进两种模式。Key 的创建、改名、禁用和撤销在 Hiyo 的 [API Keys](https://free.hiyo.top/keys) 页面完成。插件不修改站点 Key，也不会为了重试同一个生成请求而轮换 Key；限流时请按站点规则处理。
+- **多 Key**：网页会话模式自动读取 `/keys`，排除停用、额度耗尽和已过期 Key，并从上到下选用最多 6 把用于路由；用量卡片显示共有多少把可用、其中多少把已确认可路由。Key 增删或状态变化会在约 45 秒缓存期后自动生效，无需重新登录。API Key 模式下可在 Magpie 的账户列表分别添加、命名、开关和调整路由；避免同时把同一把 Key 放进两种模式。Key 的创建、改名、禁用和撤销在 Hiyo 的 [API Keys](https://free.hiyo.top/keys) 页面完成。插件不修改站点 Key，也不会为了重试同一个生成请求而轮换 Key；限流时请按站点规则处理。
 - **自动签到**：完成网页会话登录后，打开 Magpie 设置中的 `Hiyo Free · 每日签到` 开关（默认关闭），容器保持运行。Magpie 使用内置调度；不需要另设 Cron 或 Codex 自动化。插件只在 Hiyo 返回当日可领且未领取、并且确认没有人机验证要求时才发送签到，提交后回读状态。单个配置卷为每账户每个重置周期保留一个空的防重文件；即使结果未知，也不再提交，须到 Hiyo 网页核对。Hiyo 的站点接口同时处理每日与额外奖励：不要在两个设备上同时手动签到；本插件不主动领取额外奖励，也不处理验证码。
 
 只读的 CLI 检查（`Hiyo-123` 只是示例账户名，以 Magpie 列出的名字为准）：

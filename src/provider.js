@@ -1,6 +1,7 @@
 import {
   amount,
   API,
+  browserRefresh,
   createAPI,
   dateRange,
   HiyoError,
@@ -12,14 +13,11 @@ import {
   statsLine,
 } from "./api.js";
 import { createCheckin } from "./checkin.js";
-import { createPool, selectedIDs } from "./pool.js";
+import { availableKeyIDs, createPool } from "./pool.js";
 
 const ID = "hiyo-free";
 const SDK = "@ai-sdk/openai";
-const KEY_ID_PROMPT =
-  "Enter 1–6 Hiyo Key IDs from /keys, comma separated, in priority order (not sk- values)";
-const KEY_ID_ERROR =
-  "填写 1–6 个不重复的数字 Key ID（逗号分隔），不是 sk- 密钥";
+const AUTO_KEY_LIMIT = 6;
 const ACTIONS = [
   { id: "week", label: "近 7 天用量" },
   { id: "key-usage", label: "已选 Key 与各自今日用量" },
@@ -44,7 +42,12 @@ function errorResponse(status, message, code, retryAfter) {
   );
 }
 
-function describeUnavailable(rows) {
+function describeUnavailable(rows, auto = false) {
+  if (!rows.length && auto) {
+    return new HiyoError(
+      "Hiyo 未发现处于启用且未过期的 API Key；仍可查看余额和签到",
+    );
+  }
   if (rows.length === 1 && rows[0].id === "local" && rows[0].code === 401) {
     return new HiyoError("Hiyo 已拒绝此 API Key，请检查密钥或重新登录", {
       status: 401,
@@ -102,14 +105,16 @@ export function createProvider({ fetch, attempts, now = Date.now }) {
 
   async function consoleLogin(input, { signal } = {}) {
     try {
-      const ids = selectedIDs(input?.keyIDs);
-      const token = secret(input?.browserRefresh);
-      if (!ids.length) throw new HiyoError(KEY_ID_ERROR);
+      const token = browserRefresh(input?.browserRefresh);
       if (!token) throw new HiyoError("缺少 Hiyo 控制台 Refresh Token");
       const claimed = await api.refresh(token, signal);
-      const profile = await api.profile(claimed.access, signal);
+      const [profile, inventory] = await Promise.all([
+        api.profile(claimed.access, signal),
+        api.keys(claimed.access, signal),
+      ]);
       const userId = numericID(profile?.id);
       if (!userId) throw new HiyoError("Hiyo 未返回有效的账户 ID");
+      const available = availableKeyIDs(inventory.items, now());
       // Save this session even if a selected key is currently unusable. A
       // one-time refresh token was already rotated; throwing away its new
       // pair would require another browser login just to repair a key.
@@ -117,7 +122,10 @@ export function createProvider({ fetch, attempts, now = Date.now }) {
         type: "success",
         ...claimed,
         accountId: `Hiyo-${userId}`,
-        keyIDs: ids.join(","),
+        keyMode: "auto",
+        keyIDs: available.slice(0, AUTO_KEY_LIMIT).join(","),
+        availableKeyCount: available.length,
+        selectedKeyCount: Math.min(available.length, AUTO_KEY_LIMIT),
       };
     } catch (error) {
       return signInFailed(error);
@@ -161,7 +169,7 @@ export function createProvider({ fetch, attempts, now = Date.now }) {
           "已选 Key 均未列出这个模型",
           "hiyo_model_not_listed",
         );
-      const error = describeUnavailable(snapshot.rows);
+      const error = describeUnavailable(snapshot.rows, snapshot.auto);
       return errorResponse(error.status || 503, error.message, "hiyo_no_key");
     }
     let upstream;
@@ -244,9 +252,10 @@ export function createProvider({ fetch, attempts, now = Date.now }) {
       };
     }
     const [start, end] = dateRange(now(), 1);
-    const [profile, stats] = await Promise.allSettled([
+    const [profile, stats, keys] = await Promise.allSettled([
       api.profile(auth.access, signal),
       api.stats(auth.access, start, end, signal),
+      pool.get(auth, { signal }),
     ]);
     if (profile.status === "rejected" && profile.reason?.signIn === "expired") {
       return {
@@ -260,7 +269,19 @@ export function createProvider({ fetch, attempts, now = Date.now }) {
         ? amount(profile.value?.balance)
         : undefined;
     const summary = stats.status === "fulfilled" ? statsLine(stats.value) : "";
-    const ids = selectedIDs(auth.keyIDs);
+    const snapshot = keys.status === "fulfilled" ? keys.value : undefined;
+    const ready =
+      snapshot === undefined ? undefined : pool.rowsFor(snapshot).length;
+    const ids = snapshot?.rows.map((row) => row.id) ?? [];
+    const available =
+      snapshot === undefined ? undefined : snapshot.availableCount;
+    const keySummary =
+      available === undefined
+        ? "查询失败或未返回 Key 列表"
+        : available === 0
+          ? "0 把可用（仍可查看余额和签到）"
+          : `${available} 把可用 · 自动选用前 ${Math.min(available, AUTO_KEY_LIMIT)} 把` +
+            (ready === undefined ? "" : ` · ${ready} 把已确认可路由`);
     return {
       plan: "Hiyo Free",
       user: auth.accountId,
@@ -282,8 +303,13 @@ export function createProvider({ fetch, attempts, now = Date.now }) {
           aside: true,
         },
         {
-          name: "已选 API Key ID",
-          display: ids.map((id) => `#${id}`).join(" → ") || "未配置",
+          name: "可用 API Key",
+          display: keySummary,
+          aside: true,
+        },
+        {
+          name: auth.keyMode === "auto" ? "自动发现 Key ID" : "手动 Key ID",
+          display: ids.map((id) => `#${id}`).join(" → ") || "暂无可路由 Key",
           aside: true,
         },
       ],
@@ -306,8 +332,8 @@ export function createProvider({ fetch, attempts, now = Date.now }) {
     }
     if (id === "key-usage") {
       const [day] = dateRange(now(), 1);
-      const ids = selectedIDs(auth.keyIDs);
       const snapshot = await pool.get(auth, { signal });
+      const ids = snapshot.rows.map((row) => row.id);
       const items = await Promise.all(
         ids.map(async (id) => {
           const ready =
@@ -351,7 +377,8 @@ export function createProvider({ fetch, attempts, now = Date.now }) {
         if (!auth) return {};
         const snapshot = await pool.get(auth, { signal });
         const rows = pool.rowsFor(snapshot);
-        if (!rows.length) throw describeUnavailable(snapshot.rows);
+        if (!rows.length)
+          throw describeUnavailable(snapshot.rows, snapshot.auto);
         const ids = new Set(rows.flatMap((row) => [...row.models]));
         return Object.fromEntries(
           [...ids].sort().map((id) => {
@@ -376,26 +403,16 @@ export function createProvider({ fetch, attempts, now = Date.now }) {
       methods: [
         {
           type: "api",
-          label: "Hiyo browser session (Docker / Web)",
-          labels: { zh: "导入 Hiyo 网页会话（Docker / Web）" },
+          label: "Hiyo session with automatic Key discovery (Docker / Web)",
+          labels: { zh: "Hiyo 登录（自动发现可用 Key）" },
           prompts: [
-            {
-              type: "text",
-              key: "keyIDs",
-              message: KEY_ID_PROMPT,
-              messages: {
-                zh: "输入 /keys 页的数字 Key ID，最多 6 个，按优先级用逗号分隔",
-              },
-              validate: (value) =>
-                selectedIDs(value).length ? undefined : KEY_ID_ERROR,
-            },
             {
               type: "password",
               key: "browserRefresh",
               message:
-                "Paste the Refresh Token from your dedicated Hiyo browser session (hidden)",
+                "Paste the Refresh Token from your dedicated Hiyo browser session (hidden); account and active Key IDs are discovered automatically",
               messages: {
-                zh: "粘贴独立 Hiyo 网页会话的 Refresh Token（隐藏输入）",
+                zh: "粘贴 Hiyo 网页会话的 Refresh Token（隐藏输入）；账户、有效期和可用 Key 将自动获取",
               },
             },
           ],
