@@ -1,0 +1,30 @@
+{
+  "name": "magpie-hiyo-free",
+  "version": "0.1.0",
+  "description": "Hiyo Free provider for Magpie: console session, balance, usage, daily check-in, and API key pools",
+  "private": true,
+  "type": "module",
+  "main": "./index.js",
+  "exports": "./index.js",
+  "homepage": "https://github.com/SI0NIS/magpie-hiyo-free#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SI0NIS/magpie-hiyo-free.git"
+  },
+  "bugs": {
+    "url": "https://github.com/SI0NIS/magpie-hiyo-free/issues"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "magpie": {
+    "name": "Hiyo Free",
+    "summary": {
+      "en": "Hiyo Free Responses provider with live balance, usage, daily check-in and selected API keys.",
+      "zh": "Hiyo Free 供应商：余额、用量、每日签到和多 Key 管理。"
+    }
+  }
+}
